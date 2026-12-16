@@ -73,7 +73,7 @@ jobs:
 
   macos-build:
     name: Build for macOS 🍏
-    runs-on: macos-15
+    runs-on: macos-15-intel # Neon Draw: GitHub's Apple-chip Macs were too busy to pick up the build
     needs: check-event
     defaults:
       run:
