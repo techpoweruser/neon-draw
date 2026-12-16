@@ -108,6 +108,8 @@ runs:
       run: |
         : Create Summary 📊
 
+        if (( ! ${+commands[ccache]} )) exit 0 # (Neon Draw: ccache isn't installed on the Intel Mac build)
+
         local -a ccache_data
         if (( ${+RUNNER_DEBUG} )) {
           setopt XTRACE

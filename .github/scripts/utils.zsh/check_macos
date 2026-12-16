@@ -17,6 +17,15 @@ if (( ! ${+commands[brew]} )) {
   return 2
 }
 
-brew bundle --file ${SCRIPT_HOME}/.Brewfile
+if [[ -n ${CI} ]] {
+  # Neon Draw: on GitHub's Intel Macs Homebrew has no ready-made downloads any more and builds tools from
+  # source for hours. The runner images already have what the build needs, so only add what's missing.
+  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+  for tool (jq xcbeautify cmake) {
+    if (( ! ${+commands[${tool}]} )) brew install ${tool}
+  }
+} else {
+  brew bundle --file ${SCRIPT_HOME}/.Brewfile
+}
 rehash
 log_group
