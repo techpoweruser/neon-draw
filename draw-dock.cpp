@@ -5,7 +5,10 @@
 #include "version.h"
 #include <graphics/matrix4.h>
 #include <obs-module.h>
+#include <QApplication>
 #include <QColorDialog>
+#include <QMessageBox>
+#include <QSignalBlocker>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QGuiApplication>
@@ -22,7 +25,7 @@
 #endif
 
 OBS_DECLARE_MODULE()
-OBS_MODULE_AUTHOR("Exeldro");
+OBS_MODULE_AUTHOR("Exeldro (Neon Draw changes for Ro)");
 OBS_MODULE_USE_DEFAULT_LOCALE("draw-dock", "en-US")
 
 static DrawDock *draw_dock = nullptr;
@@ -452,53 +455,9 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 
 		menu.addSeparator();
 
-		menu.addAction(QString::fromUtf8(obs_module_text("Undo")), [this] {
-			if (draw_source) {
-				proc_handler_t *ph = obs_source_get_proc_handler(draw_source);
-				if (!ph) {
-					return;
-				}
-				calldata_t d = {};
-				proc_handler_call(ph, "undo", &d);
-			}
-			obs_source_t *scene_source = obs_frontend_get_current_scene();
-			if (!scene_source) {
-				return;
-			}
-			obs_scene_t *scene = obs_scene_from_source(scene_source);
-			if (!scene) {
-				scene = obs_group_from_source(scene_source);
-			}
-			obs_source_release(scene_source);
-			if (!scene) {
-				return;
-			}
-			obs_scene_enum_items(scene, scene_undo, nullptr);
-		});
+		menu.addAction(QString::fromUtf8(obs_module_text("Undo")), [this] { DoUndo(); });
 
-		menu.addAction(QString::fromUtf8(obs_module_text("Redo")), [this] {
-			if (draw_source) {
-				proc_handler_t *ph = obs_source_get_proc_handler(draw_source);
-				if (!ph) {
-					return;
-				}
-				calldata_t d = {};
-				proc_handler_call(ph, "redo", &d);
-			}
-			obs_source_t *scene_source = obs_frontend_get_current_scene();
-			if (!scene_source) {
-				return;
-			}
-			obs_scene_t *scene = obs_scene_from_source(scene_source);
-			if (!scene) {
-				scene = obs_group_from_source(scene_source);
-			}
-			obs_source_release(scene_source);
-			if (!scene) {
-				return;
-			}
-			obs_scene_enum_items(scene, scene_redo, nullptr);
-		});
+		menu.addAction(QString::fromUtf8(obs_module_text("Redo")), [this] { DoRedo(); });
 		auto undoMenu = menu.addMenu(QString::fromUtf8(obs_module_text("UndoMax")));
 		auto undowa = new QWidgetAction(undoMenu);
 		auto maxUndo = new QSpinBox();
@@ -658,7 +617,9 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 		if (!ts) {
 			continue;
 		}
-		toolbar->addAction(AddFavoriteTool(ts));
+		auto fav = AddFavoriteTool(ts);
+		toolbar->addAction(fav);
+		fav->setVisible(false); // Neon Draw: favourites hidden (still in the gear menu)
 		obs_data_release(ts);
 	}
 	obs_data_array_release(tools);
@@ -715,7 +676,7 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 
 		obs_scene_enum_items(scene, scene_tool, &tool);
 	});
-	toolbar->addWidget(toolCombo);
+	toolbar->addWidget(toolCombo)->setVisible(false); // Neon Draw: pen only
 	colorAction = toolbar->addAction(QString::fromUtf8(obs_module_text("ToolColor")), [this] {
 		if (!draw_source) {
 			return;
@@ -808,16 +769,16 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 		obs_scene_enum_items(scene, scene_tool_size, &size);
 	});
 
-	toolbar->addWidget(toolSizeSpin);
+	toolbar->addWidget(toolSizeSpin)->setVisible(false); // Neon Draw: the size dropdown drives it
 
 	alphaSpin = new QDoubleSpinBox;
 	alphaSpin->setRange(0.0, 100.0);
 	alphaSpin->setSuffix("%");
 	alphaSpin->setValue(50.0);
-	toolbar->addWidget(alphaSpin);
+	toolbar->addWidget(alphaSpin)->setVisible(false); // Neon Draw: fixed at 50%
 
 	eraseCheckbox = new QCheckBox(QString::fromUtf8(obs_module_text("Erase")));
-	toolbar->addWidget(eraseCheckbox);
+	toolbar->addWidget(eraseCheckbox)->setVisible(false); // Neon Draw: no eraser pen
 
 	auto alphaChange = [this] {
 		if (!draw_source) {
@@ -852,8 +813,52 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 	connect(eraseCheckbox, &QCheckBox::stateChanged, alphaChange);
 #endif
 
+	// ---- Neon Draw toolbar: [gear] [8px] [colour] [cursor] [Undo] [Redo] [Erase all] [trophy]
+	sizeCombo = new QComboBox;
+	for (int px : {4, 6, 8, 12, 16})
+		sizeCombo->addItem(QString::number(px) + "px", QVariant((double)px));
+	sizeCombo->setCurrentIndex(2);
+	sizeCombo->setToolTip(QString::fromUtf8("Pen thickness"));
+	connect(sizeCombo, &QComboBox::currentIndexChanged, [this] {
+		double v = sizeCombo->currentData().toDouble();
+		if (v > 0.0 && abs(toolSizeSpin->value() - v) > 0.1)
+			toolSizeSpin->setValue(v);
+	});
+	toolbar->insertWidget(colorAction, sizeCombo);
+
+	cursorCombo = new QComboBox;
+	cursorCombo->setToolTip(QString::fromUtf8("Cursor on stream"));
+	cursorCombo->addItem(QString::fromUtf8("No cursor"), QVariant(0));
+	cursorCombo->addItem(QString::fromUtf8("Dot"), QVariant(1));
+	cursorCombo->addItem(QString::fromUtf8("Big dot"), QVariant(2));
+	cursorCombo->addItem(QString::fromUtf8("Arrow"), QVariant(3));
+	cursorCombo->addItem(QString::fromUtf8("Hand"), QVariant(4));
+	cursorCombo->addItem(QString::fromUtf8("Ring"), QVariant(5));
+	connect(cursorCombo, &QComboBox::activated, [this] { ApplyCursorChoice(cursorCombo->currentData().toInt()); });
+	toolbar->insertWidget(imageAction, cursorCombo);
+
 	toolbar->addSeparator();
-	clearAction = toolbar->addAction(QString::fromUtf8(obs_module_text("Clear")), [this] { ClearDraw(); });
+	undoAction = toolbar->addAction(QString::fromUtf8("\xE2\x86\xB6 Undo"), [this] { DoUndo(); });
+	redoAction = toolbar->addAction(QString::fromUtf8("\xE2\x86\xB7 Redo"), [this] { DoRedo(); });
+	clearAction = toolbar->addAction(QString::fromUtf8("Erase all"), [this] { ClearDraw(); });
+	psAction = toolbar->addAction(QString::fromUtf8("\xF0\x9F\x8F\x86"), [this] { TogglePropScore(); });
+	psAction->setToolTip(QString::fromUtf8("Show / hide the PropScore dock"));
+
+	// the PropScore dock, when the giveaway engine opened it: hide again after a while of not being used
+	psTimer = new QTimer(this);
+	psTimer->setInterval(180000);
+	psTimer->setSingleShot(true);
+	connect(psTimer, &QTimer::timeout, [this] {
+		auto d = FindPropScoreDock();
+		QWidget *f = QApplication::focusWidget();
+		if (psAuto && d && f && d->isAncestorOf(f)) {
+			psTimer->start(); // still in use
+			return;
+		}
+		HidePropScoreIfAuto();
+	});
+
+
 
 	// Set object names for theming support
 	if (auto *colorButton = toolbar->widgetForAction(colorAction)) {
@@ -1168,6 +1173,8 @@ static bool HandleSceneMouseClickEvent(obs_scene_t *scene, obs_sceneitem_t *item
 bool DrawDock::HandleMouseClickEvent(QMouseEvent *event)
 {
 	auto event_type = event->type();
+	if (event_type == QEvent::MouseButtonPress && psAuto)
+		HidePropScoreIfAuto(); // back to drawing
 	const bool mouseUp = event_type == QEvent::MouseButtonRelease;
 	if (tabletActive) {
 		if (mouseUp) {
@@ -1969,6 +1976,8 @@ void DrawDock::DrawSourceUpdate()
 		toolSizeSpin->setValue(size);
 	}
 
+	SyncNeonToolbar(settings);
+
 	auto alpha = obs_data_get_double(settings, "tool_alpha");
 	auto erase = alpha < 0.0;
 	if (eraseCheckbox->isChecked() != erase) {
@@ -2249,6 +2258,7 @@ void DrawDock::PostLoad()
 	obs_websocket_vendor_register_request(vendor, "version", vendor_request_version, nullptr);
 	obs_websocket_vendor_register_request(vendor, "clear", vendor_request_clear, nullptr);
 	obs_websocket_vendor_register_request(vendor, "draw", vendor_request_draw, nullptr);
+	obs_websocket_vendor_register_request(vendor, "propscore_show", vendor_request_propscore_show, nullptr);
 }
 
 void DrawDock::FinishedLoad()
@@ -2671,4 +2681,276 @@ bool DrawDock::scene_apply_tool(obs_scene_t *, obs_sceneitem_t *item, void *data
 		obs_source_update(source, settings);
 	}
 	return true;
+}
+
+// ======================================================================== Neon Draw
+void DrawDock::DoUndo()
+{
+	if (draw_source) {
+		if (proc_handler_t *ph = obs_source_get_proc_handler(draw_source)) {
+			calldata_t d = {};
+			proc_handler_call(ph, "undo", &d);
+		}
+	}
+	obs_source_t *scene_source = obs_frontend_get_current_scene();
+	if (!scene_source)
+		return;
+	obs_scene_t *scene = obs_scene_from_source(scene_source);
+	if (!scene)
+		scene = obs_group_from_source(scene_source);
+	obs_source_release(scene_source);
+	if (scene)
+		obs_scene_enum_items(scene, scene_undo, nullptr);
+}
+
+void DrawDock::DoRedo()
+{
+	if (draw_source) {
+		if (proc_handler_t *ph = obs_source_get_proc_handler(draw_source)) {
+			calldata_t d = {};
+			proc_handler_call(ph, "redo", &d);
+		}
+	}
+	obs_source_t *scene_source = obs_frontend_get_current_scene();
+	if (!scene_source)
+		return;
+	obs_scene_t *scene = obs_scene_from_source(scene_source);
+	if (!scene)
+		scene = obs_group_from_source(scene_source);
+	obs_source_release(scene_source);
+	if (scene)
+		obs_scene_enum_items(scene, scene_redo, nullptr);
+}
+
+void DrawDock::ApplyToolColor(long long longColor)
+{
+	if (!draw_source)
+		return;
+	obs_data_t *settings = obs_source_get_settings(draw_source);
+	if (obs_data_get_int(settings, "tool_color") != longColor) {
+		obs_data_set_int(settings, "tool_color", longColor);
+		obs_source_update(draw_source, settings);
+	}
+	obs_data_release(settings);
+	obs_source_t *scene_source = obs_frontend_get_current_scene();
+	if (!scene_source)
+		return;
+	obs_scene_t *scene = obs_scene_from_source(scene_source);
+	obs_source_release(scene_source);
+	if (scene)
+		obs_scene_enum_items(scene, scene_tool_color, &longColor);
+}
+
+// 0 none, 1 dot (pen size), 2 big dot, 3 arrow, 4 hand, 5 ring
+void DrawDock::ApplyCursorChoice(int choice)
+{
+	if (!draw_source)
+		return;
+	const char *file = nullptr;
+	bool custom = false;
+	double size = 0.0;
+	switch (choice) {
+	case 2:
+		custom = true;
+		size = 16.0;
+		break;
+	case 3:
+		file = "cursors/arrow.png";
+		custom = true;
+		size = 34.0;
+		break;
+	case 4:
+		file = "cursors/hand.png";
+		custom = true;
+		size = 34.0;
+		break;
+	case 5:
+		file = "cursors/ring.png";
+		custom = true;
+		size = 20.0;
+		break;
+	default:
+		break;
+	}
+	obs_data_t *settings = obs_data_create();
+	obs_data_set_bool(settings, "show_cursor", choice != 0);
+	if (choice != 0) {
+		char *path = file ? obs_module_file(file) : nullptr;
+		obs_data_set_string(settings, "cursor_file", path ? path : "");
+		if (path)
+			bfree(path);
+		obs_data_set_bool(settings, "cursor_custom_size", custom);
+		if (custom)
+			obs_data_set_double(settings, "cursor_size", size);
+	}
+	obs_source_update(draw_source, settings);
+	obs_data_release(settings);
+}
+
+void DrawDock::SyncNeonToolbar(obs_data_t *settings)
+{
+	if (!sizeCombo || !cursorCombo)
+		return;
+	{
+		QSignalBlocker b(sizeCombo);
+		double size = obs_data_get_double(settings, "tool_size");
+		int idx = -1;
+		for (int i = 0; i < sizeCombo->count(); i++)
+			if (abs(sizeCombo->itemData(i).toDouble() - size) < 0.1)
+				idx = i;
+		if (idx < 0 && size > 0.0) {
+			sizeCombo->addItem(QString::number(size) + "px", QVariant(size));
+			idx = sizeCombo->count() - 1;
+		}
+		if (idx >= 0 && sizeCombo->currentIndex() != idx)
+			sizeCombo->setCurrentIndex(idx);
+	}
+	{
+		QSignalBlocker b(cursorCombo);
+		int choice = 1;
+		QString file = QString::fromUtf8(obs_data_get_string(settings, "cursor_file"));
+		if (!obs_data_get_bool(settings, "show_cursor"))
+			choice = 0;
+		else if (file.endsWith("cursors/arrow.png"))
+			choice = 3;
+		else if (file.endsWith("cursors/hand.png"))
+			choice = 4;
+		else if (file.endsWith("cursors/ring.png"))
+			choice = 5;
+		else if (!file.isEmpty())
+			choice = 9; // an image picked in the gear menu (Cursor)
+		else if (obs_data_get_bool(settings, "cursor_custom_size"))
+			choice = 2;
+		int idx = cursorCombo->findData(QVariant(choice));
+		if (idx < 0 && choice == 9) {
+			cursorCombo->addItem(QString::fromUtf8("Custom image"), QVariant(9));
+			idx = cursorCombo->count() - 1;
+		}
+		if (idx >= 0 && cursorCombo->currentIndex() != idx)
+			cursorCombo->setCurrentIndex(idx);
+	}
+	// first run of Neon Draw: pencil, 8px, purple, 50%
+	if (!neonDefaultsChecked) {
+		neonDefaultsChecked = true;
+		if (!obs_data_get_bool(config, "neon_defaults")) {
+			obs_data_set_bool(config, "neon_defaults", true);
+			SaveConfig();
+			QTimer::singleShot(0, this, [this] { ApplyNeonDefaults(); });
+			return;
+		}
+	}
+	// pen only: no other tool, no eraser pen
+	int tool = (int)obs_data_get_int(settings, "tool");
+	double alpha = obs_data_get_double(settings, "tool_alpha");
+	if (tool != TOOL_PENCIL || alpha < 0.0) {
+		QTimer::singleShot(0, this, [this] {
+			if (toolCombo->currentIndex() != TOOL_PENCIL)
+				toolCombo->setCurrentIndex(TOOL_PENCIL);
+			if (eraseCheckbox->isChecked())
+				eraseCheckbox->setChecked(false);
+		});
+	}
+}
+
+void DrawDock::ApplyNeonDefaults()
+{
+	if (!draw_source)
+		return;
+	if (toolCombo->currentIndex() != TOOL_PENCIL)
+		toolCombo->setCurrentIndex(TOOL_PENCIL);
+	if (eraseCheckbox->isChecked())
+		eraseCheckbox->setChecked(false);
+	toolSizeSpin->setValue(8.0);
+	double alpha = 50.0;
+	obs_data_t *settings = obs_source_get_settings(draw_source);
+	obs_data_set_double(settings, "tool_alpha", alpha);
+	obs_source_update(draw_source, settings);
+	obs_data_release(settings);
+	if (obs_source_t *scene_source = obs_frontend_get_current_scene()) {
+		obs_scene_t *scene = obs_scene_from_source(scene_source);
+		obs_source_release(scene_source);
+		if (scene)
+			obs_scene_enum_items(scene, scene_tool_alpha, &alpha);
+	}
+	ApplyToolColor(color_to_int(QColor(QString::fromUtf8("#8E44FF"))));
+}
+
+// ---- PropScore: a Custom Browser Dock named "PropScore" that Ro adds once in OBS (it stays signed in there)
+QDockWidget *DrawDock::FindPropScoreDock()
+{
+	auto mw = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	if (!mw)
+		return nullptr;
+	for (QDockWidget *d : mw->findChildren<QDockWidget *>()) {
+		if (d->windowTitle().trimmed().compare(QString::fromUtf8("PropScore"), Qt::CaseInsensitive) == 0)
+			return d;
+	}
+	return nullptr;
+}
+
+void DrawDock::ShowPropScore(bool autoOpened)
+{
+	QDockWidget *d = FindPropScoreDock();
+	if (!d)
+		return;
+	if (!d->isVisible()) {
+		d->setVisible(true);
+		psAuto = autoOpened;
+	} else if (!autoOpened) {
+		psAuto = false;
+	}
+	d->raise();
+	if (psAuto)
+		psTimer->start();
+	else
+		psTimer->stop();
+}
+
+void DrawDock::TogglePropScore()
+{
+	QDockWidget *d = FindPropScoreDock();
+	if (!d) {
+		QMessageBox::information(this, QString::fromUtf8("Neon Draw"),
+					 QString::fromUtf8("Add the PropScore dock once:\n\n"
+								 "OBS menu: Docks > Custom Browser Docks...\n"
+								 "Dock Name:  PropScore\n"
+								 "URL:  https://propscore-giveaway.duckdns.org/\n\n"
+								 "Then the trophy button shows and hides it."));
+		return;
+	}
+	if (d->isVisible()) {
+		psAuto = false;
+		psTimer->stop();
+		d->setVisible(false);
+	} else {
+		ShowPropScore(false);
+	}
+}
+
+void DrawDock::HidePropScoreIfAuto()
+{
+	if (!psAuto)
+		return;
+	psAuto = false;
+	psTimer->stop();
+	if (QDockWidget *d = FindPropScoreDock())
+		d->setVisible(false);
+}
+
+// the giveaway engine (Controls: Copy winner data) asks for the PropScore dock
+void DrawDock::vendor_request_propscore_show(obs_data_t *request_data, obs_data_t *response_data, void *)
+{
+	UNUSED_PARAMETER(request_data);
+	if (!draw_dock) {
+		obs_data_set_bool(response_data, "success", false);
+		return;
+	}
+	QMetaObject::invokeMethod(
+		draw_dock,
+		[] {
+			if (draw_dock)
+				draw_dock->ShowPropScore(true);
+		},
+		Qt::QueuedConnection);
+	obs_data_set_bool(response_data, "success", true);
 }

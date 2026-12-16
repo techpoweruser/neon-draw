@@ -8,6 +8,7 @@
 #include <QFrame>
 #include <QMouseEvent>
 #include <QToolBar>
+#include <QTimer>
 
 typedef std::function<bool(QObject *, QEvent *)> EventFilterFunc;
 
@@ -42,6 +43,16 @@ private:
 	QDoubleSpinBox *toolSizeSpin;
 	QDoubleSpinBox *alphaSpin;
 	QCheckBox *eraseCheckbox;
+
+	// Neon Draw: the trimmed toolbar
+	QComboBox *sizeCombo = nullptr;
+	QComboBox *cursorCombo = nullptr;
+	QAction *undoAction = nullptr;
+	QAction *redoAction = nullptr;
+	QAction *psAction = nullptr;
+	bool psAuto = false; // the PropScore dock was opened by the giveaway engine (hides again by itself)
+	QTimer *psTimer = nullptr;
+	bool neonDefaultsChecked = false;
 
 	obs_data_t *config;
 	std::map<obs_hotkey_id, std::pair<QAction *, obs_data_t *>> favoriteToolHotkeys;
@@ -81,6 +92,16 @@ private:
 
 	void ClearDraw();
 
+	void DoUndo();
+	void DoRedo();
+	void ApplyToolColor(long long color);
+	void ApplyCursorChoice(int choice);
+	void SyncNeonToolbar(obs_data_t *settings);
+	void ApplyNeonDefaults();
+	QDockWidget *FindPropScoreDock();
+	void TogglePropScore();
+	void HidePropScoreIfAuto();
+
 	QAction *AddFavoriteTool(obs_data_t *settings = nullptr);
 	void ApplyFavoriteTool(obs_data_t *settings = nullptr);
 	QIcon CreateToolIcon(obs_data_t *settings);
@@ -100,6 +121,7 @@ private:
 	static void vendor_request_version(obs_data_t *request_data, obs_data_t *response_data, void *);
 	static void vendor_request_clear(obs_data_t *request_data, obs_data_t *response_data, void *);
 	static void vendor_request_draw(obs_data_t *request_data, obs_data_t *response_data, void *);
+	static void vendor_request_propscore_show(obs_data_t *request_data, obs_data_t *response_data, void *);
 
 	static bool scene_undo(obs_scene_t *, obs_sceneitem_t *item, void *);
 	static bool scene_redo(obs_scene_t *, obs_sceneitem_t *item, void *);
@@ -121,6 +143,7 @@ private slots:
 	void EscapeTriggered();
 
 public:
+	void ShowPropScore(bool autoOpened);
 	void PostLoad();
 	void FinishedLoad();
 	DrawDock(QWidget *parent = nullptr);
