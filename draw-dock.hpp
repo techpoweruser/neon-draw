@@ -9,6 +9,8 @@
 #include <QMouseEvent>
 #include <QToolBar>
 #include <QTimer>
+#include <QPointer>
+#include <QDockWidget>
 
 typedef std::function<bool(QObject *, QEvent *)> EventFilterFunc;
 
@@ -55,6 +57,12 @@ private:
 	bool psUsed = false;   // clicked into the PropScore dock since the engine opened it
 	qint64 psLast = 0;     // last moment it was in use (ms)
 	double PsHideSecs();
+	OBSEventFilter *psSizeFilter = nullptr; // remembers the PropScore dock's size
+	QPointer<QDockWidget> psWatched; // clears itself if the dock is deleted
+	QTimer *psSaveTimer = nullptr;
+	qint64 psIgnoreResizeUntil = 0;
+	void WatchPropScoreDock(QDockWidget *d);
+	void RestorePropScoreSize(QDockWidget *d);
 	bool neonDefaultsChecked = false;
 
 	obs_data_t *config;

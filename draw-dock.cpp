@@ -11,6 +11,7 @@
 #include <QSignalBlocker>
 #include <QDateTime>
 #include <QToolButton>
+#include <QResizeEvent>
 #include <QDesktopServices>
 #include <QDoubleSpinBox>
 #include <QCursor>
@@ -925,6 +926,13 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 	});
 
 
+
+	// Neon Draw: remember the PropScore dock's size (OBS forgets it for a dock that was hidden at shutdown)
+	psSaveTimer = new QTimer(this);
+	psSaveTimer->setSingleShot(true);
+	psSaveTimer->setInterval(1000);
+	connect(psSaveTimer, &QTimer::timeout, [this] { SaveConfig(); });
+	QTimer::singleShot(3000, this, [this] { WatchPropScoreDock(FindPropScoreDock()); }); // docks exist by then
 
 	// Neon Draw: roomier buttons (bigger hover glow / click area)
 	for (QToolButton *tb : toolbar->findChildren<QToolButton *>()) {
@@ -3022,8 +3030,9 @@ void DrawDock::ShowPropScore(bool autoOpened)
 	QDockWidget *d = FindPropScoreDock();
 	if (!d)
 		return;
+	WatchPropScoreDock(d);
 	if (!d->isVisible()) {
-		d->setVisible(true);
+		d->setVisible(true); // the size watcher puts it back to the width you last dragged
 		psAuto = autoOpened;
 	} else if (!autoOpened) {
 		psAuto = false;
@@ -3036,6 +3045,60 @@ void DrawDock::ShowPropScore(bool autoOpened)
 	} else {
 		psTimer->stop();
 	}
+}
+
+void DrawDock::WatchPropScoreDock(QDockWidget *d)
+{
+	if (!d || d == psWatched)
+		return;
+	if (!psSizeFilter) {
+		psSizeFilter = new OBSEventFilter([this](QObject *o, QEvent *e) {
+			if (!psWatched || o != psWatched)
+				return false;
+			if (e->type() == QEvent::Show) {
+				RestorePropScoreSize(psWatched);
+			} else if (e->type() == QEvent::Resize && psWatched->isVisible() &&
+				   QDateTime::currentMSecsSinceEpoch() >= psIgnoreResizeUntil) {
+				QSize sz = static_cast<QResizeEvent *>(e)->size();
+				if (sz.width() > 80 && sz.height() > 80) { // you dragged it: remember
+					obs_data_set_int(config, "ps_dock_w", sz.width());
+					obs_data_set_int(config, "ps_dock_h", sz.height());
+					psSaveTimer->start();
+				}
+			}
+			return false;
+		});
+		psSizeFilter->setParent(this);
+	}
+	if (psWatched)
+		psWatched->removeEventFilter(psSizeFilter);
+	psWatched = d;
+	d->installEventFilter(psSizeFilter);
+}
+
+void DrawDock::RestorePropScoreSize(QDockWidget *d)
+{
+	const int w = (int)obs_data_get_int(config, "ps_dock_w");
+	const int h = (int)obs_data_get_int(config, "ps_dock_h");
+	if (!d || w <= 80)
+		return;
+	psIgnoreResizeUntil = QDateTime::currentMSecsSinceEpoch() + 1000; // don't record Qt's own layout sizes while opening
+	QTimer::singleShot(0, this, [this, d, w, h] {
+		if (!d->isVisible())
+			return;
+		if (d->isFloating()) {
+			d->resize(w, h > 80 ? h : d->height());
+		} else if (auto mw = static_cast<QMainWindow *>(obs_frontend_get_main_window())) {
+			Qt::DockWidgetArea area = mw->dockWidgetArea(d);
+			if (area == Qt::TopDockWidgetArea || area == Qt::BottomDockWidgetArea) {
+				if (h > 80)
+					mw->resizeDocks({d}, {h}, Qt::Vertical);
+			} else {
+				mw->resizeDocks({d}, {w}, Qt::Horizontal);
+			}
+		}
+		psIgnoreResizeUntil = QDateTime::currentMSecsSinceEpoch() + 400;
+	});
 }
 
 double DrawDock::PsHideSecs()
