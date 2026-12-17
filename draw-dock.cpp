@@ -9,7 +9,10 @@
 #include <QColorDialog>
 #include <QMessageBox>
 #include <QSignalBlocker>
+#include <QDateTime>
 #include <QDesktopServices>
+#include <QDoubleSpinBox>
+#include <QCursor>
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QMainWindow>
@@ -480,6 +483,25 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 		obs_data_release(settings);
 
 		menu.addSeparator();
+		// Neon Draw: how long the PropScore dock stays up after the giveaway engine opens it
+		auto psMenu = menu.addMenu(QString::fromUtf8("PropScore dock: hide after"));
+		auto pswa = new QWidgetAction(psMenu);
+		auto psSecs = new QDoubleSpinBox();
+		psSecs->setRange(1.0, 1800.0);
+		psSecs->setDecimals(1);
+		psSecs->setSingleStep(1.0);
+		psSecs->setSuffix(QString::fromUtf8(" s"));
+		psSecs->setValue(PsHideSecs());
+		psSecs->setToolTip(QString::fromUtf8("When a Copy button in the giveaway Controls opens PropScore: it hides after this many seconds "
+						     "of not being used, or right away when you click back somewhere else in OBS after using it."));
+		pswa->setDefaultWidget(psSecs);
+		psMenu->addAction(pswa);
+		connect(psSecs, &QDoubleSpinBox::valueChanged, [this](double v) {
+			obs_data_set_double(config, "ps_hide_secs", v);
+			SaveConfig();
+		});
+
+		menu.addSeparator();
 		auto d = (QDockWidget *)parent();
 		auto action = menu.addAction(QString::fromUtf8(obs_module_text("Fullscreen")));
 		auto fullMenu = new QMenu();
@@ -851,16 +873,32 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 
 	// the PropScore dock, when the giveaway engine opened it: hide again after a while of not being used
 	psTimer = new QTimer(this);
-	psTimer->setInterval(180000);
-	psTimer->setSingleShot(true);
+	psTimer->setInterval(250); // checks 4x a second while the engine-opened dock is showing
 	connect(psTimer, &QTimer::timeout, [this] {
-		auto d = FindPropScoreDock();
-		QWidget *f = QApplication::focusWidget();
-		if (psAuto && d && f && d->isAncestorOf(f)) {
-			psTimer->start(); // still in use
+		QDockWidget *d = FindPropScoreDock();
+		if (!psAuto || !d || !d->isVisible()) {
+			psAuto = false;
+			psTimer->stop();
 			return;
 		}
-		HidePropScoreIfAuto();
+		const bool appActive = QGuiApplication::applicationState() == Qt::ApplicationActive;
+		QWidget *f = QApplication::focusWidget();
+		const bool focused = appActive && f && (f == d || d->isAncestorOf(f));
+		const bool hovered = appActive && d->rect().contains(d->mapFromGlobal(QCursor::pos()));
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		if (focused) {
+			psUsed = true; // clicked into PropScore
+			psLast = now;
+			return;
+		}
+		if (psUsed && appActive && f) // used it, then clicked somewhere else in OBS
+			return HidePropScoreIfAuto();
+		if (hovered) { // mouse resting on it counts as using it
+			psLast = now;
+			return;
+		}
+		if (now - psLast >= (qint64)(PsHideSecs() * 1000.0))
+			HidePropScoreIfAuto(); // not used for the set time (or you went to another app)
 	});
 
 
@@ -2974,10 +3012,19 @@ void DrawDock::ShowPropScore(bool autoOpened)
 		psAuto = false;
 	}
 	d->raise();
-	if (psAuto)
+	if (psAuto) {
+		psUsed = false;
+		psLast = QDateTime::currentMSecsSinceEpoch();
 		psTimer->start();
-	else
+	} else {
 		psTimer->stop();
+	}
+}
+
+double DrawDock::PsHideSecs()
+{
+	double v = config && obs_data_has_user_value(config, "ps_hide_secs") ? obs_data_get_double(config, "ps_hide_secs") : 90.0;
+	return v >= 1.0 ? v : 1.0;
 }
 
 void DrawDock::TogglePropScore()

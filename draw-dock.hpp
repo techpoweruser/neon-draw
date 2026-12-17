@@ -52,6 +52,9 @@ private:
 	QAction *psAction = nullptr;
 	bool psAuto = false; // the PropScore dock was opened by the giveaway engine (hides again by itself)
 	QTimer *psTimer = nullptr;
+	bool psUsed = false;   // clicked into the PropScore dock since the engine opened it
+	qint64 psLast = 0;     // last moment it was in use (ms)
+	double PsHideSecs();
 	bool neonDefaultsChecked = false;
 
 	obs_data_t *config;
