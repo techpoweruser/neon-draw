@@ -63,6 +63,7 @@ private:
 	qint64 psIgnoreResizeUntil = 0;
 	void WatchPropScoreDock(QDockWidget *d);
 	void RestorePropScoreSize(QDockWidget *d);
+	void DockPropScoreRight(QDockWidget *d);
 	bool neonDefaultsChecked = false;
 
 	obs_data_t *config;

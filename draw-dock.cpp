@@ -3031,6 +3031,7 @@ void DrawDock::ShowPropScore(bool autoOpened)
 	if (!d)
 		return;
 	WatchPropScoreDock(d);
+	DockPropScoreRight(d); // a PropScore box that came loose goes back to the right of Neon Draw
 	if (!d->isVisible()) {
 		d->setVisible(true); // the size watcher puts it back to the width you last dragged
 		psAuto = autoOpened;
@@ -3074,6 +3075,23 @@ void DrawDock::WatchPropScoreDock(QDockWidget *d)
 		psWatched->removeEventFilter(psSizeFilter);
 	psWatched = d;
 	d->installEventFilter(psSizeFilter);
+}
+
+void DrawDock::DockPropScoreRight(QDockWidget *d)
+{
+	if (!d || !d->isFloating())
+		return; // already docked somewhere: leave it where you put it
+	auto mw = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	if (!mw)
+		return;
+	auto nd = qobject_cast<QDockWidget *>(parent()); // the Neon Draw dock
+	d->setFloating(false);
+	if (nd && !nd->isFloating() && mw->dockWidgetArea(nd) != Qt::NoDockWidgetArea)
+		mw->splitDockWidget(nd, d, Qt::Horizontal); // right beside Neon Draw
+	else
+		mw->addDockWidget(Qt::RightDockWidgetArea, d);
+	if (d->isVisible())
+		RestorePropScoreSize(d); // back to your width
 }
 
 void DrawDock::RestorePropScoreSize(QDockWidget *d)
