@@ -10,6 +10,7 @@
 #include <QMessageBox>
 #include <QSignalBlocker>
 #include <QDateTime>
+#include <QToolButton>
 #include <QDesktopServices>
 #include <QDoubleSpinBox>
 #include <QCursor>
@@ -237,6 +238,28 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 			return;
 		}
 		QMenu menu;
+
+		// Neon Draw: pen thickness + cursor live here now (moved off the toolbar)
+		if (sizeCombo) {
+			auto thick = menu.addMenu(QString::fromUtf8("Pen thickness: ") + sizeCombo->currentText());
+			for (int i = 0; i < sizeCombo->count(); i++) {
+				auto act = thick->addAction(sizeCombo->itemText(i), [this, i] { sizeCombo->setCurrentIndex(i); });
+				act->setCheckable(true);
+				act->setChecked(i == sizeCombo->currentIndex());
+			}
+		}
+		if (cursorCombo) {
+			auto curm = menu.addMenu(QString::fromUtf8("Cursor on stream: ") + cursorCombo->currentText());
+			for (int i = 0; i < cursorCombo->count(); i++) {
+				auto act = curm->addAction(cursorCombo->itemText(i), [this, i] {
+					cursorCombo->setCurrentIndex(i);
+					ApplyCursorChoice(cursorCombo->itemData(i).toInt());
+				});
+				act->setCheckable(true);
+				act->setChecked(i == cursorCombo->currentIndex());
+			}
+		}
+		menu.addSeparator();
 
 		auto toolMenu = menu.addMenu(QString::fromUtf8(obs_module_text("FavoriteTools")));
 
@@ -838,7 +861,8 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 #endif
 
 	// ---- Neon Draw toolbar: [gear] [8px] [colour] [cursor] [Undo] [Redo] [Erase all] [trophy]
-	sizeCombo = new QComboBox;
+	sizeCombo = new QComboBox(this); // kept off the toolbar: shown in the gear menu
+	sizeCombo->hide();
 	for (int px : {4, 6, 8, 12, 16})
 		sizeCombo->addItem(QString::number(px) + "px", QVariant((double)px));
 	sizeCombo->setCurrentIndex(2);
@@ -848,9 +872,9 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 		if (v > 0.0 && abs(toolSizeSpin->value() - v) > 0.1)
 			toolSizeSpin->setValue(v);
 	});
-	toolbar->insertWidget(colorAction, sizeCombo);
 
-	cursorCombo = new QComboBox;
+	cursorCombo = new QComboBox(this); // kept off the toolbar: shown in the gear menu
+	cursorCombo->hide();
 	cursorCombo->setToolTip(QString::fromUtf8("Cursor on stream"));
 	cursorCombo->addItem(QString::fromUtf8("No cursor"), QVariant(0));
 	cursorCombo->addItem(QString::fromUtf8("Dot"), QVariant(1));
@@ -859,7 +883,6 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 	cursorCombo->addItem(QString::fromUtf8("Hand"), QVariant(4));
 	cursorCombo->addItem(QString::fromUtf8("Ring"), QVariant(5));
 	connect(cursorCombo, &QComboBox::activated, [this] { ApplyCursorChoice(cursorCombo->currentData().toInt()); });
-	toolbar->insertWidget(imageAction, cursorCombo);
 
 	toolbar->addSeparator();
 	undoAction = toolbar->addAction(NeonIcon(0), QString::fromUtf8("Undo"), [this] { DoUndo(); });
@@ -902,6 +925,11 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 	});
 
 
+
+	// Neon Draw: roomier buttons (bigger hover glow / click area)
+	for (QToolButton *tb : toolbar->findChildren<QToolButton *>()) {
+		tb->setMinimumSize(QSize(38, 32));
+	}
 
 	// Set object names for theming support
 	if (auto *colorButton = toolbar->widgetForAction(colorAction)) {
@@ -2830,24 +2858,13 @@ static QIcon NeonIcon(int kind)
 		p.setPen(thin);
 		p.drawLine(28, 29, 28.5, 46);
 		p.drawLine(36, 29, 35.5, 46);
-	} else { // PropScore: trophy (gold)
-		QColor gold(0xF5, 0xC5, 0x42);
-		p.setPen(QPen(gold, 5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		QPainterPath cup;
-		cup.moveTo(20, 12);
-		cup.lineTo(44, 12);
-		cup.lineTo(44, 24);
-		cup.cubicTo(44, 34, 38, 39, 32, 39);
-		cup.cubicTo(26, 39, 20, 34, 20, 24);
-		cup.closeSubpath();
-		p.setBrush(gold);
-		p.drawPath(cup);
-		p.setBrush(Qt::NoBrush);
-		p.drawArc(QRectF(9, 15, 13, 14), 90 * 16, 180 * 16);  // left handle
-		p.drawArc(QRectF(42, 15, 13, 14), 270 * 16, 180 * 16); // right handle
-		p.drawLine(32, 40, 32, 48);
-		p.setBrush(gold);
-		p.drawRoundedRect(QRectF(22, 48, 20, 6), 2, 2);
+	} else { // PropScore: its paper-plane mark, faceted in greys (matches the other light-grey icons)
+		p.setPen(Qt::NoPen);
+		{ const QPointF f[] = {QPointF(8.4, 29.0), QPointF(33.9, 23.7), QPointF(56.7, 5.1)}; p.setBrush(QColor(0xB9,0xB9,0xC2)); p.drawPolygon(f, 3); }
+		{ const QPointF f[] = {QPointF(8.4, 29.0), QPointF(36.2, 36.3), QPointF(33.9, 23.7)}; p.setBrush(QColor(0xD6,0xD6,0xDE)); p.drawPolygon(f, 3); }
+		{ const QPointF f[] = {QPointF(33.9, 23.7), QPointF(56.7, 5.1), QPointF(36.2, 36.3)}; p.setBrush(QColor(0xF4,0xF4,0xF8)); p.drawPolygon(f, 3); }
+		{ const QPointF f[] = {QPointF(36.2, 36.3), QPointF(48.8, 33.5), QPointF(54.0, 59.0)}; p.setBrush(QColor(0xD6,0xD6,0xDE)); p.drawPolygon(f, 3); }
+		{ const QPointF f[] = {QPointF(48.8, 33.5), QPointF(56.7, 5.1), QPointF(54.0, 59.0)}; p.setBrush(QColor(0xB9,0xB9,0xC2)); p.drawPolygon(f, 3); }
 	}
 	p.end();
 	pm.setDevicePixelRatio(2.0);
