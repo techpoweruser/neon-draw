@@ -14,3 +14,5 @@ https://obsproject.com/forum/resources/draw.2081/
 
 # Donations
 https://www.paypal.me/exeldro
+
+<!-- build retry 2026-12-17T03:44:37.195Z -->
