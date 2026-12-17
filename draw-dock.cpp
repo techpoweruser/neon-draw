@@ -20,6 +20,8 @@
 #include <QVBoxLayout>
 #include <QWidgetAction>
 #include <util/platform.h>
+
+static QIcon NeonIcon(int kind); // Neon Draw toolbar icons (defined below)
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -838,10 +840,13 @@ DrawDock::DrawDock(QWidget *_parent) : QFrame(_parent), eventFilter(BuildEventFi
 	toolbar->insertWidget(imageAction, cursorCombo);
 
 	toolbar->addSeparator();
-	undoAction = toolbar->addAction(QString::fromUtf8("\xE2\x86\xB6 Undo"), [this] { DoUndo(); });
-	redoAction = toolbar->addAction(QString::fromUtf8("\xE2\x86\xB7 Redo"), [this] { DoRedo(); });
-	clearAction = toolbar->addAction(QString::fromUtf8("Erase all"), [this] { ClearDraw(); });
-	psAction = toolbar->addAction(QString::fromUtf8("\xF0\x9F\x8F\x86"), [this] { TogglePropScore(); });
+	undoAction = toolbar->addAction(NeonIcon(0), QString::fromUtf8("Undo"), [this] { DoUndo(); });
+	undoAction->setToolTip(QString::fromUtf8("Undo"));
+	redoAction = toolbar->addAction(NeonIcon(1), QString::fromUtf8("Redo"), [this] { DoRedo(); });
+	redoAction->setToolTip(QString::fromUtf8("Redo"));
+	clearAction = toolbar->addAction(NeonIcon(2), QString::fromUtf8("Erase all"), [this] { ClearDraw(); });
+	clearAction->setToolTip(QString::fromUtf8("Erase all"));
+	psAction = toolbar->addAction(NeonIcon(3), QString::fromUtf8("PropScore"), [this] { TogglePropScore(); });
 	psAction->setToolTip(QString::fromUtf8("Show / hide the PropScore dock"));
 
 	// the PropScore dock, when the giveaway engine opened it: hide again after a while of not being used
@@ -2742,6 +2747,75 @@ void DrawDock::ApplyToolColor(long long longColor)
 }
 
 // 0 none, 1 dot (pen size), 2 big dot, 3 arrow, 4 hand, 5 ring
+// Neon Draw: toolbar icons drawn in code (OBS's toolbar shows icons only, so text labels showed as dots)
+static QIcon NeonIcon(int kind)
+{
+	const int S = 64; // drawn at 2x, shown at 32 or smaller
+	QPixmap pm(S, S);
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing);
+	QColor ink(0xE8, 0xE8, 0xEE);
+	QPen pen(ink, 5.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+	if (kind == 0 || kind == 1) { // undo / redo: curved arrow
+		p.save();
+		if (kind == 1) { // mirror for redo
+			p.translate(S, 0);
+			p.scale(-1, 1);
+		}
+		QPainterPath arc;
+		arc.moveTo(18, 26);
+		arc.lineTo(38, 26);
+		arc.cubicTo(52, 26, 54, 50, 38, 50);
+		arc.lineTo(24, 50);
+		p.drawPath(arc);
+		QPainterPath head;
+		head.moveTo(27, 15);
+		head.lineTo(15, 26);
+		head.lineTo(27, 37);
+		p.drawPath(head);
+		p.restore();
+	} else if (kind == 2) { // erase all: trash can
+		p.drawLine(14, 18, 50, 18);
+		p.drawLine(26, 18, 27, 11);
+		p.drawLine(27, 11, 37, 11);
+		p.drawLine(37, 11, 38, 18);
+		QPainterPath can;
+		can.moveTo(18, 22);
+		can.lineTo(21, 53);
+		can.lineTo(43, 53);
+		can.lineTo(46, 22);
+		p.drawPath(can);
+		QPen thin(ink, 4.0, Qt::SolidLine, Qt::RoundCap);
+		p.setPen(thin);
+		p.drawLine(28, 29, 28.5, 46);
+		p.drawLine(36, 29, 35.5, 46);
+	} else { // PropScore: trophy (gold)
+		QColor gold(0xF5, 0xC5, 0x42);
+		p.setPen(QPen(gold, 5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		QPainterPath cup;
+		cup.moveTo(20, 12);
+		cup.lineTo(44, 12);
+		cup.lineTo(44, 24);
+		cup.cubicTo(44, 34, 38, 39, 32, 39);
+		cup.cubicTo(26, 39, 20, 34, 20, 24);
+		cup.closeSubpath();
+		p.setBrush(gold);
+		p.drawPath(cup);
+		p.setBrush(Qt::NoBrush);
+		p.drawArc(QRectF(9, 15, 13, 14), 90 * 16, 180 * 16);  // left handle
+		p.drawArc(QRectF(42, 15, 13, 14), 270 * 16, 180 * 16); // right handle
+		p.drawLine(32, 40, 32, 48);
+		p.setBrush(gold);
+		p.drawRoundedRect(QRectF(22, 48, 20, 6), 2, 2);
+	}
+	p.end();
+	pm.setDevicePixelRatio(2.0);
+	return QIcon(pm);
+}
+
 void DrawDock::ApplyCursorChoice(int choice)
 {
 	if (!draw_source)

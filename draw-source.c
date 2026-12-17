@@ -617,6 +617,39 @@ void ds_key_click(void *data, const struct obs_key_event *event, bool key_up)
 	}
 }
 
+// Neon Draw: load a new picture completely, then swap it in while holding the graphics lock (rendering
+// also holds it, so the picture being drawn is never freed mid-frame). Empty path removes the picture.
+static void ds_set_image(struct image_file **slot, char **slot_path, const char *path)
+{
+	bool want = path && *path;
+	if (want && *slot && *slot_path && strcmp(path, *slot_path) == 0)
+		return; // same picture already loaded
+	if (!want && !*slot)
+		return;
+	struct image_file *fresh = NULL;
+	if (want && gs_image_file_create_func && gs_image_file_init_func) {
+		fresh = gs_image_file_create_func();
+		if (fresh)
+			gs_image_file_init_func(fresh, path, GS_IMAGE_ALPHA_PREMULTIPLY_SRGB);
+	}
+	obs_enter_graphics();
+	if (fresh && gs_image_file_init_texture_func)
+		gs_image_file_init_texture_func(fresh);
+	struct image_file *old = *slot;
+	*slot = fresh;
+	if (old && gs_image_file_free_func)
+		gs_image_file_free_func(old);
+	obs_leave_graphics();
+	if (old)
+		bfree(old);
+	if (*slot_path) {
+		bfree(*slot_path);
+		*slot_path = NULL;
+	}
+	if (fresh)
+		*slot_path = bstrdup(path);
+}
+
 static void ds_update(void *data, obs_data_t *settings)
 {
 	struct draw_source *context = data;
@@ -665,81 +698,9 @@ static void ds_update(void *data, obs_data_t *settings)
 		//gs_texrender_reset(context->render);
 	}
 
-	const char *cursor_image_path = obs_data_get_string(settings, "cursor_file");
-	if (strlen(cursor_image_path) > 0) {
-		if (!context->cursor_image_path || strcmp(cursor_image_path, context->cursor_image_path) != 0) {
-			if (context->cursor_image_path)
-				bfree(context->cursor_image_path);
-			context->cursor_image_path = bstrdup(cursor_image_path);
-			if (!context->cursor_image) {
-				if (gs_image_file_create_func)
-					context->cursor_image = gs_image_file_create_func();
-			} else {
-				obs_enter_graphics();
-				gs_image_file_free_func(context->cursor_image);
-				obs_leave_graphics();
-			}
-			if (gs_image_file_init_func)
-				gs_image_file_init_func(context->cursor_image, cursor_image_path, GS_IMAGE_ALPHA_PREMULTIPLY_SRGB);
-			// : GS_IMAGE_ALPHA_PREMULTIPLY);
-
-			if (gs_image_file_init_texture_func) {
-				obs_enter_graphics();
-				gs_image_file_init_texture_func(context->cursor_image);
-				obs_leave_graphics();
-			}
-		}
-	} else if (context->cursor_image) {
-		if (gs_image_file_free_func) {
-			obs_enter_graphics();
-			gs_image_file_free_func(context->cursor_image);
-			obs_leave_graphics();
-		}
-		bfree(context->cursor_image);
-		context->cursor_image = NULL;
-		if (context->cursor_image_path) {
-			bfree(context->cursor_image_path);
-			context->cursor_image_path = NULL;
-		}
-	}
-
-	const char *tool_image_path = obs_data_get_string(settings, "tool_image_file");
-	if (strlen(tool_image_path) > 0) {
-		if (!context->tool_image_path || strcmp(tool_image_path, context->tool_image_path) != 0) {
-			if (context->tool_image_path)
-				bfree(context->tool_image_path);
-			context->tool_image_path = bstrdup(tool_image_path);
-			if (!context->tool_image) {
-				if (gs_image_file_create_func)
-					context->tool_image = gs_image_file_create_func();
-			} else if (gs_image_file_free_func) {
-				obs_enter_graphics();
-				gs_image_file_free_func(context->tool_image);
-				obs_leave_graphics();
-			}
-			if (gs_image_file_init_func)
-				gs_image_file_init_func(context->tool_image, tool_image_path, GS_IMAGE_ALPHA_PREMULTIPLY_SRGB);
-			// : GS_IMAGE_ALPHA_PREMULTIPLY);
-
-			if (gs_image_file_init_texture_func) {
-				obs_enter_graphics();
-				gs_image_file_init_texture_func(context->tool_image);
-				obs_leave_graphics();
-			}
-		}
-	} else if (context->tool_image) {
-		if (gs_image_file_free_func) {
-			obs_enter_graphics();
-			gs_image_file_free_func(context->tool_image);
-			obs_leave_graphics();
-		}
-		bfree(context->tool_image);
-		context->tool_image = NULL;
-		if (context->tool_image_path) {
-			bfree(context->tool_image_path);
-			context->tool_image_path = NULL;
-		}
-	}
+	// Neon Draw: swap cursor / tool pictures safely (the old code freed a picture while it could still be on screen -> crash)
+	ds_set_image(&context->cursor_image, &context->cursor_image_path, obs_data_get_string(settings, "cursor_file"));
+	ds_set_image(&context->tool_image, &context->tool_image_path, obs_data_get_string(settings, "tool_image_file"));
 }
 
 static bool clear_property_button(obs_properties_t *props, obs_property_t *property, void *data)
@@ -860,14 +821,15 @@ static void ds_video_tick(void *data, float seconds)
 
 	uint64_t frame_time = obs_get_video_frame_time();
 
-	if (ds->last_tick && ds->cursor_image && ds->cursor_image->is_animated_gif) {
-		uint64_t elapsed = frame_time - ds->last_tick;
-		if (gs_image_file_tick_func && gs_image_file_tick_func(ds->cursor_image, elapsed) &&
-		    gs_image_file_update_texture_func) {
-			obs_enter_graphics();
-			gs_image_file_update_texture_func(ds->cursor_image);
-			obs_leave_graphics();
+	if (ds->last_tick && ds->cursor_image) {
+		obs_enter_graphics(); // Neon Draw: hold the lock so the picture can't be swapped out mid-tick
+		struct image_file *img = ds->cursor_image;
+		if (img && img->is_animated_gif) {
+			uint64_t elapsed = frame_time - ds->last_tick;
+			if (gs_image_file_tick_func && gs_image_file_tick_func(img, elapsed) && gs_image_file_update_texture_func)
+				gs_image_file_update_texture_func(img);
 		}
+		obs_leave_graphics();
 	}
 	ds->last_tick = frame_time;
 }
